@@ -239,7 +239,10 @@ async function fetchBlockRange(historyUrl, fromHeight, toHeight, fetchImpl) {
   }
   const document = await fetchJsonWithRetry(
     historyUrl + "/v0/blocks",
-    postJson({ from_block_height: fromHeight, to_block_height: toHeight, limit, desc: false }),
+    // FastNear treats to_block_height as inclusive. The collector's range
+    // end is exclusive, so request one below it: otherwise a range with
+    // skipped heights returns the first block of the next range as well.
+    postJson({ from_block_height: fromHeight, to_block_height: toHeight - 1, limit, desc: false }),
     fetchImpl,
     "FastNear finalized block range"
   );
