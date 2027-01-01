@@ -74,11 +74,11 @@ async function load(reset) {
     const coverageStart = Number.isSafeInteger(index.coverage_start_height) ? index.coverage_start_height : null;
     const finalizedHead = Number.isSafeInteger(index.finalized_head_height) ? index.finalized_head_height : null;
     const indexedThrough = Number.isSafeInteger(index.indexed_through?.block_height) ? index.indexed_through.block_height : null;
-    $("coverage").textContent = index.history_complete && coverageStart !== null ? "Complete from block " + coverageStart : coverageStart !== null ? "Backfill in progress from block " + coverageStart : "Awaiting release start block";
+    $("coverage").textContent = index.stale ? "Indexer stale, last indexed block " + indexedThrough : index.history_complete && coverageStart !== null ? "Complete from block " + coverageStart : coverageStart !== null ? "Backfill in progress from block " + coverageStart : "Awaiting release start block";
     $("watermark").textContent = indexedThrough === null ? "No finalized block indexed" : "Block " + indexedThrough + (finalizedHead === null ? "" : " of finalized head " + finalizedHead);
     $("coverage-note").textContent = index.note || "Coverage has not been verified.";
     $("service-status").textContent = "Connected · " + (body.network || "unknown network") + " · " + (body.contract_id || "unknown contract");
-    const coverageStatus = index.history_complete ? "All finalized blocks from block " + index.coverage_start_height + " through block " + index.finalized_head_height + " are indexed." : index.coverage_start_height ? "Backfill is still in progress." : "Waiting for the event-emitting release block; historical coverage has not started.";
+    const coverageStatus = index.stale ? "The indexer is stale and this list is not current history." : index.history_complete ? "All finalized blocks from block " + index.coverage_start_height + " through block " + index.finalized_head_height + " are indexed." : index.coverage_start_height ? "Backfill is still in progress." : "Waiting for the event-emitting release block; historical coverage has not started.";
     setStatus((body.events || []).length + " event(s) loaded. " + coverageStatus);
     $("more").disabled = !cursor;
   } catch (error) {

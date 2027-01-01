@@ -55,7 +55,7 @@ test("reports a completed recorded window as a mismatch when it differs from con
             first: async () => ({
               block_height: 100,
               block_hash: "h100",
-              block_timestamp_ns: "100",
+              block_timestamp_ns: String(BigInt(Date.now()) * 1_000_000n),
               coverage_start_height: 90,
               finalized_head_height: 100,
               history_complete: 1
@@ -88,7 +88,7 @@ test("reports complete coverage when recorded and configured boundaries match", 
             first: async () => ({
               block_height: 100,
               block_hash: "h100",
-              block_timestamp_ns: "100",
+              block_timestamp_ns: String(BigInt(Date.now()) * 1_000_000n),
               coverage_start_height: 90,
               finalized_head_height: 100,
               history_complete: 1
@@ -135,4 +135,36 @@ test("manual indexer trigger is not exposed without its secret or as a GET route
     const response = await worker.fetch(request, protectedEnv);
     assert.equal(response.status, 404);
   }
+});
+
+test("reports a stopped complete window as stale, not live complete", async () => {
+  const staleDb = {
+    prepare() {
+      return {
+        bind() {
+          return {
+            all: async () => ({ results: [] }),
+            first: async () => ({
+              block_height: 277617543,
+              block_hash: "h277617543",
+              block_timestamp_ns: "1794636074124959982",
+              coverage_start_height: 277520554,
+              finalized_head_height: 277617543,
+              history_complete: 1
+            })
+          };
+        }
+      };
+    }
+  };
+  const response = await worker.fetch(new Request("https://audit.example/v1/events"), {
+    ...env, START_BLOCK_HEIGHT: "277520554", AUDIT_DB: staleDb
+  });
+  const body = await response.json();
+  assert.equal(body.indexing.stale, true);
+  assert.equal(body.indexing.coverage, "stale");
+  assert.equal(body.indexing.history_complete, false);
+  assert.equal(body.indexing.recorded_history_complete, true);
+  assert.ok(body.indexing.indexed_through_age_seconds > 15 * 60);
+  assert.match(body.indexing.note, /indexer is stale/);
 });

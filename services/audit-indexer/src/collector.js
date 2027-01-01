@@ -12,7 +12,7 @@ const NETWORKS = {
 };
 const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
 const MAX_BLOCKS_PER_RANGE = 100;
-const MAX_BLOCKS_PER_TICK = 500;
+const MAX_BLOCKS_PER_TICK = 2000;
 const MAX_ACCOUNT_HISTORY_PAGE = 200;
 const MAX_TRANSACTION_BATCH = 20;
 // Re-read a rolling window so receipts created shortly before the current cursor
@@ -277,28 +277,27 @@ export async function runFinalizedIndexer(env, fetchImpl = fetch) {
     expectedPreviousHash = anchorHeader.hash;
   }
 
-  const historyFromHeight = Math.max(0, startHeight - RECEIPT_LOOKBACK_BLOCKS);
-  const accountRows = await fetchAccountTransactions(
-    network.history, contractId, historyFromHeight, headHeight + 1, fetchImpl
-  );
-  const hashes = accountRows.map((row) => row.transaction_hash);
-  const transactionDetails = hashes.length
-    ? await fetchTransactionDetails(network.history, hashes, fetchImpl)
-    : [];
-  const transactionIndexes = new Map(accountRows.map((row) => [row.transaction_hash, row.tx_index]));
-  const eventsByBlock = extractTransactionEvents(transactionDetails, contractId, startHeight, headHeight, transactionIndexes);
-
   const pendingBlocks = [];
-  while (startHeight + indexedBlocks <= headHeight && indexedBlocks < maxBlocks) {
-    const rangeStart = startHeight + indexedBlocks;
+  let nextHeight = startHeight;
+  let previousHeight = cursor?.block_height ?? startHeight - 1;
+  while (nextHeight <= headHeight && indexedBlocks < maxBlocks) {
+    const rangeStart = nextHeight;
     const rangeEnd = Math.min(headHeight + 1, rangeStart + Math.min(MAX_BLOCKS_PER_RANGE, maxBlocks - indexedBlocks));
     const blocks = await fetchBlockRange(network.history, rangeStart, rangeEnd, fetchImpl);
-    if (blocks.length !== rangeEnd - rangeStart) {
+    if (blocks.length === 0) {
       throw new Error("FastNear returned an incomplete block range; cursor was not advanced past missing blocks");
     }
+    // NEAR heights can be skipped: no block exists at some heights, so a
+    // range may legitimately return fewer headers than its width. That is
+    // only safe when the returned headers still form an unbroken hash chain
+    // from the durable cursor. If FastNear omitted a real block, the next
+    // header's prev_block_hash would point at the omitted block instead of
+    // the previous returned header, and the chain check below rejects it.
+    // Treating every skipped height as missing data wedges the cursor
+    // forever at the first skip, which is what stalled this indexer.
     for (const header of blocks) {
       const height = header.block_height;
-      if (!Number.isSafeInteger(height) || height !== startHeight + indexedBlocks) {
+      if (!Number.isSafeInteger(height) || height < rangeStart || height >= rangeEnd || height <= previousHeight) {
         throw new Error("FastNear block range returned an unexpected block height");
       }
       if (typeof header.block_hash !== "string" || !header.block_hash ||
@@ -319,11 +318,35 @@ export async function runFinalizedIndexer(env, fetchImpl = fetch) {
         block_timestamp_ns: String(header.block_timestamp),
         coverage_start_height: coverageStartHeight,
         finalized_head_height: headHeight,
-        events: eventsByBlock.get(height) || []
+        events: []
       });
       expectedPreviousHash = header.block_hash;
+      previousHeight = height;
       indexedBlocks++;
       lastHeight = height;
+    }
+    nextHeight = rangeEnd;
+  }
+
+  // Bound account-history discovery to the blocks this tick actually
+  // ingests, plus the receipt lookback. Scanning from the cursor to the
+  // live head on every tick makes the query grow without bound whenever
+  // the collector falls behind. Transactions after this tick's last block
+  // cannot produce receipts inside this tick, so a later tick finds them.
+  let accountRows = [];
+  if (pendingBlocks.length > 0) {
+    const historyFromHeight = Math.max(0, startHeight - RECEIPT_LOOKBACK_BLOCKS);
+    accountRows = await fetchAccountTransactions(
+      network.history, contractId, historyFromHeight, lastHeight + 1, fetchImpl
+    );
+    const hashes = accountRows.map((row) => row.transaction_hash);
+    const transactionDetails = hashes.length
+      ? await fetchTransactionDetails(network.history, hashes, fetchImpl)
+      : [];
+    const transactionIndexes = new Map(accountRows.map((row) => [row.transaction_hash, row.tx_index]));
+    const eventsByBlock = extractTransactionEvents(transactionDetails, contractId, startHeight, lastHeight, transactionIndexes);
+    for (const block of pendingBlocks) {
+      block.events = eventsByBlock.get(block.block_height) || [];
     }
   }
 
@@ -347,6 +370,7 @@ export async function runFinalizedIndexer(env, fetchImpl = fetch) {
     configured_start_height: Number(env.START_BLOCK_HEIGHT),
     coverage_start_matches_config: coverageStartHeight === Number(env.START_BLOCK_HEIGHT),
     history_complete: historyComplete,
+    blocks_behind: lastHeight === null ? null : Math.max(0, headHeight - lastHeight),
     account_transactions: accountRows.length
   };
 }

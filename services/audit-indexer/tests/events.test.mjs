@@ -77,25 +77,40 @@ test("ingests a contiguous finalized block range with one durable cursor update"
   assert.equal(db.statements.at(-1).args[2], 121);
 });
 
-test("rejects a gap in a finalized block batch before writing any rows", async () => {
+test("accepts a skipped NEAR height when the hash chain is unbroken", async () => {
   const db = fakeDb();
-  const gap = {
+  const afterSkip = {
     ...block,
     block_height: 122,
     block_hash: "block-hash-122",
     prev_block_hash: block.block_hash,
+    finalized_head_height: 122,
     events: []
   };
-  await assert.rejects(() => ingestBlocks(db, config, [block, gap]), /Block gap or unexpected height/);
+  const result = await ingestBlocks(db, config, [block, afterSkip]);
+  assert.equal(result.block_height, 122);
+});
+
+test("rejects an omitted real block because its hash breaks the chain", async () => {
+  const db = fakeDb();
+  const omitted = {
+    ...block,
+    block_height: 122,
+    block_hash: "block-hash-122",
+    prev_block_hash: "omitted-block-121-hash",
+    finalized_head_height: 122,
+    events: []
+  };
+  await assert.rejects(() => ingestBlocks(db, config, [block, omitted]), /Previous block hash does not match/);
   assert.equal(db.statements.length, 0);
 });
 
-test("rejects a first batch that skips the configured coverage start block", async () => {
+test("rejects a first batch before the configured coverage start height", async () => {
   const db = fakeDb();
-  const skipped = { ...block, block_height: 121, prev_block_hash: block.block_hash };
+  const early = { ...block, block_height: 119 };
   await assert.rejects(
-    () => ingestBlocks(db, config, [skipped]),
-    /First ingested block must equal the configured coverage start height/
+    () => ingestBlocks(db, config, [early]),
+    /must not precede the configured coverage start height/
   );
   assert.equal(db.statements.length, 0);
 });
@@ -126,7 +141,7 @@ test("rejects unknown event names and oversized batches", async () => {
 });
 
 test("rejects a block behind the durable cursor", async () => {
-  await assert.rejects(() => ingestBlock(fakeDb({ block_height: 121 }), config, block), /Block gap or unexpected height/);
+  await assert.rejects(() => ingestBlock(fakeDb({ block_height: 121 }), config, block), /not strictly increasing/);
 });
 
 test("accepts empty finalized blocks so the indexing watermark can advance", async () => {
@@ -136,10 +151,10 @@ test("accepts empty finalized blocks so the indexing watermark can advance", asy
   assert.equal(db.statements.length, 1);
 });
 
-test("rejects cursor gaps and conflicting hashes at the current height", async () => {
+test("rejects unlinked cursor jumps and conflicting hashes at the current height", async () => {
   await assert.rejects(
     () => ingestBlock(fakeDb({ block_height: 120, block_hash: "block-hash" }), config, { ...block, block_height: 122, finalized_head_height: 122 }),
-    /Block gap or unexpected height/
+    /Previous block hash does not match/
   );
   await assert.rejects(
     () => ingestBlock(fakeDb({ block_height: 120, block_hash: "different-hash" }), config, { ...block, block_height: 121, block_hash: "block-hash-121", prev_block_hash: "not-the-cursor-hash", finalized_head_height: 121 }),
@@ -275,14 +290,15 @@ test("scheduled collector ingests indexed receipt events and bulk finalized head
     configured_start_height: 100,
     coverage_start_matches_config: true,
     history_complete: true,
+    blocks_behind: 0,
     account_transactions: 1
   });
   assert.equal(requested.length, 5);
   assert.equal(requested[0].url, "https://rpc.testnet.fastnear.com");
   assert.equal(requested[1].url, "https://rpc.testnet.fastnear.com");
-  assert.equal(requested[2].url, "https://tx.test.fastnear.com/v0/account");
-  assert.equal(requested[3].url, "https://tx.test.fastnear.com/v0/transactions");
-  assert.equal(requested[4].url, "https://tx.test.fastnear.com/v0/blocks");
+  assert.equal(requested[2].url, "https://tx.test.fastnear.com/v0/blocks");
+  assert.equal(requested[3].url, "https://tx.test.fastnear.com/v0/account");
+  assert.equal(requested[4].url, "https://tx.test.fastnear.com/v0/transactions");
   assert.match(db.statements[0].sql, /INSERT OR IGNORE INTO audit_events/);
   assert.equal(db.statements[0].args[8], 4_000_000);
 });
