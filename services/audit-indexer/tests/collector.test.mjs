@@ -115,7 +115,7 @@ test("uses indexed account history, batched transaction receipts, and bulk final
   assert.equal(calls.find((call) => call.url.endsWith("/v0/account")).body.to_tx_block_height, 101);
   assert.deepEqual(calls.find((call) => call.url.endsWith("/v0/transactions")).body.tx_hashes, ["tx-before-coverage"]);
   assert.deepEqual(calls.find((call) => call.url.endsWith("/v0/blocks")).body, {
-    from_block_height: 100, to_block_height: 101, limit: 1, desc: false
+    from_block_height: 100, to_block_height: 100, limit: 1, desc: false
   });
   assert.equal(db.cursor.block_height, 100);
   assert.equal(db.cursor.history_complete, 0);
@@ -188,7 +188,8 @@ test("ingests 500 contiguous block headers with one D1 batch per tick", async ()
       const body = JSON.parse(init.body);
       rangeRequests.push(body);
       const blocks = [];
-      for (let height = body.from_block_height; height < body.to_block_height; height++) {
+      // FastNear end height is inclusive.
+      for (let height = body.from_block_height; height <= body.to_block_height; height++) {
         blocks.push({
           block_height: height,
           block_hash: "h" + height,
@@ -211,7 +212,7 @@ test("ingests 500 contiguous block headers with one D1 batch per tick", async ()
   assert.equal(result.indexed_through, 599);
   assert.equal(result.history_complete, true);
   assert.equal(rangeRequests.length, 5);
-  assert.deepEqual(rangeRequests.map((request) => [request.from_block_height, request.to_block_height]), [[100, 200], [200, 300], [300, 400], [400, 500], [500, 600]]);
+  assert.deepEqual(rangeRequests.map((request) => [request.from_block_height, request.to_block_height]), [[100, 199], [200, 299], [300, 399], [400, 499], [500, 599]]);
   assert.equal(db.batchCalls, 1);
   assert.equal(db.cursor.block_height, 599);
 });
@@ -347,7 +348,7 @@ test("bounds account-history discovery to the tick window when far behind the he
     }
     if (url === "https://tx.test.fastnear.com/v0/blocks") {
       const blocks = [];
-      for (let height = body.from_block_height; height < body.to_block_height; height++) {
+      for (let height = body.from_block_height; height <= body.to_block_height; height++) {
         blocks.push({
           block_height: height,
           block_hash: "h" + height,
@@ -386,6 +387,7 @@ test("advances past skipped NEAR heights when headers form an unbroken hash chai
     history_complete: 1
   });
   let accountBody;
+  let blocksBody;
   const fetchImpl = async (url, init = {}) => {
     const body = init.body ? JSON.parse(init.body) : null;
     if (url === "https://rpc.testnet.fastnear.com") {
@@ -400,6 +402,7 @@ test("advances past skipped NEAR heights when headers form an unbroken hash chai
       return Response.json({ account_txs: [], txs_count: 0 });
     }
     if (url === "https://tx.test.fastnear.com/v0/blocks") {
+      blocksBody = body;
       // Heights 102 is skipped on chain: no block exists there. The hash
       // chain 100 -> 101 -> 103 -> 104 -> 105 proves nothing was omitted.
       return Response.json({
@@ -428,4 +431,8 @@ test("advances past skipped NEAR heights when headers form an unbroken hash chai
   assert.equal(result.blocks_behind, 0);
   assert.equal(db.cursor.block_height, 105);
   assert.equal(accountBody.to_tx_block_height, 106);
+  // FastNear end height is inclusive, so the exclusive range end 106 is
+  // requested as 105 to avoid also receiving the next range's first block.
+  assert.equal(blocksBody.from_block_height, 101);
+  assert.equal(blocksBody.to_block_height, 105);
 });
