@@ -107,10 +107,12 @@ test("uses indexed account history, batched transaction receipts, and bulk final
     configured_start_height: 100,
     coverage_start_matches_config: true,
     history_complete: false,
+    blocks_behind: 1,
     account_transactions: 1
   });
   assert.equal(calls.find((call) => call.url.endsWith("/v0/account")).body.is_receiver, true);
   assert.equal(calls.find((call) => call.url.endsWith("/v0/account")).body.from_tx_block_height, 0);
+  assert.equal(calls.find((call) => call.url.endsWith("/v0/account")).body.to_tx_block_height, 101);
   assert.deepEqual(calls.find((call) => call.url.endsWith("/v0/transactions")).body.tx_hashes, ["tx-before-coverage"]);
   assert.deepEqual(calls.find((call) => call.url.endsWith("/v0/blocks")).body, {
     from_block_height: 100, to_block_height: 101, limit: 1, desc: false
@@ -319,4 +321,111 @@ test("honors Retry-After when FastNear account history is rate limited", async (
   assert.equal(accountAttempts, 2);
   assert.equal(result.indexed_through, 101);
   assert.equal(db.cursor.block_height, 101);
+});
+
+test("bounds account-history discovery to the tick window when far behind the head", async () => {
+  const db = fakeDb({
+    block_height: 100,
+    block_hash: "h100",
+    coverage_start_height: 90,
+    finalized_head_height: 100,
+    history_complete: 1
+  });
+  let accountBody;
+  const fetchImpl = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (url === "https://rpc.testnet.fastnear.com") {
+      return Response.json({
+        jsonrpc: "2.0",
+        id: body.id,
+        result: { header: { height: 10_000_000, hash: "h10000000" } }
+      });
+    }
+    if (url === "https://tx.test.fastnear.com/v0/account") {
+      accountBody = body;
+      return Response.json({ account_txs: [], txs_count: 0 });
+    }
+    if (url === "https://tx.test.fastnear.com/v0/blocks") {
+      const blocks = [];
+      for (let height = body.from_block_height; height < body.to_block_height; height++) {
+        blocks.push({
+          block_height: height,
+          block_hash: "h" + height,
+          prev_block_hash: "h" + (height - 1),
+          block_timestamp: String(height)
+        });
+      }
+      return Response.json({ blocks });
+    }
+    throw new Error("Unexpected URL: " + url);
+  };
+
+  const result = await runFinalizedIndexer({
+    NETWORK: "testnet",
+    TREASURY_ACCOUNT: contractId,
+    START_BLOCK_HEIGHT: "90",
+    MAX_BLOCKS_PER_TICK: "2000",
+    AUDIT_DB: db
+  }, fetchImpl);
+
+  assert.equal(result.indexed_blocks, 2000);
+  assert.equal(result.indexed_through, 2100);
+  assert.equal(result.blocks_behind, 10_000_000 - 2100);
+  assert.equal(accountBody.from_tx_block_height, 0);
+  // Tick window is blocks 101..2100, so discovery stops at 2101 instead of
+  // scanning account history all the way to the live head.
+  assert.equal(accountBody.to_tx_block_height, 2101);
+});
+
+test("advances past skipped NEAR heights when headers form an unbroken hash chain", async () => {
+  const db = fakeDb({
+    block_height: 100,
+    block_hash: "h100",
+    coverage_start_height: 90,
+    finalized_head_height: 100,
+    history_complete: 1
+  });
+  let accountBody;
+  const fetchImpl = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (url === "https://rpc.testnet.fastnear.com") {
+      return Response.json({
+        jsonrpc: "2.0",
+        id: body.id,
+        result: { header: { height: 105, hash: "h105" } }
+      });
+    }
+    if (url === "https://tx.test.fastnear.com/v0/account") {
+      accountBody = body;
+      return Response.json({ account_txs: [], txs_count: 0 });
+    }
+    if (url === "https://tx.test.fastnear.com/v0/blocks") {
+      // Heights 102 is skipped on chain: no block exists there. The hash
+      // chain 100 -> 101 -> 103 -> 104 -> 105 proves nothing was omitted.
+      return Response.json({
+        blocks: [
+          { block_height: 101, block_hash: "h101", prev_block_hash: "h100", block_timestamp: "101" },
+          { block_height: 103, block_hash: "h103", prev_block_hash: "h101", block_timestamp: "103" },
+          { block_height: 104, block_hash: "h104", prev_block_hash: "h103", block_timestamp: "104" },
+          { block_height: 105, block_hash: "h105", prev_block_hash: "h104", block_timestamp: "105" }
+        ]
+      });
+    }
+    throw new Error("Unexpected URL: " + url);
+  };
+
+  const result = await runFinalizedIndexer({
+    NETWORK: "testnet",
+    TREASURY_ACCOUNT: contractId,
+    START_BLOCK_HEIGHT: "90",
+    MAX_BLOCKS_PER_TICK: "500",
+    AUDIT_DB: db
+  }, fetchImpl);
+
+  assert.equal(result.indexed_blocks, 4);
+  assert.equal(result.indexed_through, 105);
+  assert.equal(result.history_complete, true);
+  assert.equal(result.blocks_behind, 0);
+  assert.equal(db.cursor.block_height, 105);
+  assert.equal(accountBody.to_tx_block_height, 106);
 });

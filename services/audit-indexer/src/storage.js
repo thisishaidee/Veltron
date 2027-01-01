@@ -96,11 +96,14 @@ export async function ingestBlocks(db, config, blocks) {
     "SELECT block_height, block_hash, coverage_start_height FROM indexer_cursors WHERE network = ? AND contract_id = ?"
   ).bind(config.network, config.contractId).first();
 
-  let expectedHeight = existing ? existing.block_height + 1 : blocks[0].block_height;
+  // NEAR heights can be skipped, so block heights in a batch must be
+  // strictly increasing and hash linked, not necessarily consecutive. An
+  // omitted real block still fails the previous hash check below.
+  let previousHeight = existing ? existing.block_height : blocks[0].coverage_start_height - 1;
   let expectedPreviousHash = existing?.block_hash ?? null;
   const coverageStartHeight = existing?.coverage_start_height ?? blocks[0].coverage_start_height;
-  if (!existing && blocks[0].block_height !== coverageStartHeight) {
-    throw new Error("First ingested block must equal the configured coverage start height");
+  if (!existing && blocks[0].block_height < coverageStartHeight) {
+    throw new Error("First ingested block must not precede the configured coverage start height");
   }
   const eventStatements = [];
   let accepted = 0;
@@ -109,8 +112,8 @@ export async function ingestBlocks(db, config, blocks) {
     if (!block || block.finalized !== true) throw new Error("Only finalized blocks may be ingested");
     if (block.network !== config.network) throw new Error("Network mismatch");
     if (block.contract_id !== config.contractId) throw new Error("Contract mismatch");
-    if (!isSafeInteger(block.block_height) || block.block_height !== expectedHeight) {
-      throw new Error("Block gap or unexpected height detected; refusing to advance the cursor");
+    if (!isSafeInteger(block.block_height) || block.block_height <= previousHeight) {
+      throw new Error("Block height is not strictly increasing; refusing to advance the cursor");
     }
     requiredString(block.block_hash, "block_hash");
     requiredString(block.prev_block_hash, "prev_block_hash");
@@ -135,7 +138,7 @@ export async function ingestBlocks(db, config, blocks) {
       accepted++;
     }
     expectedPreviousHash = block.block_hash;
-    expectedHeight++;
+    previousHeight = block.block_height;
   }
 
   const lastBlock = blocks[blocks.length - 1];

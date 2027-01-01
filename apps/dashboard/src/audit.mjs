@@ -15,6 +15,7 @@ export async function readAuditStatus(fetchImpl = fetch) {
   return {
     network: payload.network,
     coverage: payload.indexing.coverage || "unknown",
+    stale: payload.indexing.stale === true,
     history_complete: payload.indexing.history_complete === true,
     indexed_through: payload.indexing.indexed_through || null,
     coverage_start_height: payload.indexing.coverage_start_height ?? null,
